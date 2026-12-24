@@ -28,7 +28,7 @@ options = {
     "appId": "YOUR_APP_ID",
     "publishableKey": "YOUR_PUBLISHABLE_KEY",
     "secretKey": "YOUR_SECRET_KEY",
-    "apiBaseUrl": "https://xxx.myanmyanpay.com"
+    "apiBaseUrl": "https://ezapi.myanmyanpay.com"
 }
 
 MMPay = MMPaySDK(options)
