@@ -470,4 +470,4 @@ def mmpay_webhook_verify():
 
 ## License
 
-MIT
+[MIT](LICENSE)

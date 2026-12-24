@@ -11,6 +11,7 @@ setup(
     description="Python SDK for MyanMyanPay",
     long_description=long_description,
     long_description_content_type="text/markdown",
+    license="MIT",
     author="Naw Ing",
     author_email="nawing@myanmyanpay.com",
     url="https://github.com/nawing/MMPay-Python-SDK", # Link to your repo
