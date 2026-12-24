@@ -186,7 +186,7 @@ MMPay.cancel(payload)
 from mmpay.types import PayCancelRequest
 
 try:
-    cancel_payload: PayGetRequest = {
+    cancel_payload: PayCancelRequest = {
         "orderId": "ORD-SANDBOX-001"
     }
 
@@ -220,7 +220,7 @@ except Exception as e:
 
 ## 🔐 6. Handling Webhooks
 
-When MyanMyanPay sends a callback to your `callbackUrl`[cite: 1], you must verify the request signature to ensure it is genuine. 
+When MyanMyanPay sends a callback to your `callbackUrl`, you must verify the request signature to ensure it is genuine. 
 When you implement this method, our package automatically process the Hmac verification  
 
 **Incoming Headers**
@@ -251,7 +251,10 @@ When you implement this method, our package automatically process the Hmac verif
 
 ```python
 
-from mmpay.client import MMPaySDK
+from flask import Flask, jsonify, request
+from mmpay import MMPaySDK
+
+app = Flask(__name__)
 
 MMPay = MMPaySDK({
     'appId': 'your_app_id',
@@ -264,7 +267,7 @@ def handle_create(tx):
     # if you are using browser plugin MMPay.showPaymentModal() 
     # verify your source of truth here, you can do with an encrypted message in customMessage or just match the amount of order reqest
     # if the amount does not match 'CANCEL' the order immediately, to avoid payload manipulation attacks
-    # MMPay.cancel( tx.orderId ) 
+    # MMPay.cancel({'orderId': tx.get('orderId')}) 
     print("Created:", tx.get('orderId'))
 
 def handle_success(tx):
@@ -325,7 +328,7 @@ if __name__ == '__main__':
 
 ## 💡 7. Verify Callback (Manually)
 
-When MyanMyanPay sends a callback to your `callbackUrl`[cite: 1], you must verify the request signature to ensure it is genuine. 
+When MyanMyanPay sends a callback to your `callbackUrl`, you must verify the request signature to ensure it is genuine. 
 
 **Example Implementation With Flask**
 
@@ -353,7 +356,51 @@ def mmpay_webhook():
 ----
 
 
-## 💡 8. Error Codes
+## ✅ 8. Verifying Your Webhook (Going Live)
+
+Needs version 0.2.0 or later.
+
+Your production keys go live once your production callback URL is verified in the developer console.
+
+1. Choose a verify token (8 to 128 characters) and set it on your server, for example as `MMPAY_VERIFY_TOKEN`.
+2. Add a `GET` handler on the same path as your `POST` webhook, and deploy it.
+3. In the console, open your application, go to **Go live**, enter the callback URL and the same token, and press **Verify and save**.
+
+MMPay then sends a `GET` request to your callback URL with these query parameters:
+
+| Parameter | Description |
+| :--- | :--- |
+| **`mmpay_mode`** | Always `subscribe` |
+| **`mmpay_verify_token`** | The verify token you entered in the console |
+| **`mmpay_challenge`** | A random string that you must send back |
+
+Answer with status `200` and the challenge as plain text within 10 seconds. The URL must be public and use `https`. Redirects are not followed.
+
+**Method Signature**
+
+```python
+verify_webhook(query: Mapping[str, str], verify_token: str) -> Optional[str]
+```
+
+It returns the challenge when the request is valid, and `None` when it is not. It raises `ValueError` if `verify_token` is empty.
+
+**Implementation**
+
+```python
+import os
+from flask import Response, request
+
+@app.route('/webhooks/mmpay', methods=['GET'])
+def mmpay_webhook_verify():
+    challenge = MMPay.verify_webhook(request.args, os.environ['MMPAY_VERIFY_TOKEN'])
+    if challenge is None:
+        return "Forbidden", 403
+    return Response(challenge, mimetype='text/plain')
+```
+
+---
+
+## 💡 9. Error Codes
 
 **HMac Layer (SERVER Side)**
 

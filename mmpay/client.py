@@ -3,7 +3,7 @@ import json
 import hmac
 import hashlib
 import requests
-from typing import Dict, Any, Union, Callable, List, Optional
+from typing import Dict, Any, Union, Callable, List, Mapping, Optional
 from .types import (
     SDKOptions,
     HandShakeRequest,
@@ -16,6 +16,9 @@ from .types import (
     PayCancelResponse,
     CallbackIncomingData
 )
+
+REQUEST_TIMEOUT = 30  # seconds
+
 
 class MMPaySDK:
     def __init__(self, options: SDKOptions):
@@ -49,7 +52,18 @@ class MMPaySDK:
         return str(int(time.time() * 1000))
 
     def _json_stringify(self, data: Any) -> str:
-        return json.dumps(data, separators=(',', ':'))
+        # Must match JavaScript's JSON.stringify byte for byte: the server signs that form.
+        # So 5000.0 is written as 5000, and non-English text is not escaped.
+        return json.dumps(self._plain_numbers(data), separators=(',', ':'), ensure_ascii=False)
+
+    def _plain_numbers(self, data: Any) -> Any:
+        if isinstance(data, float) and data.is_integer():
+            return int(data)
+        if isinstance(data, dict):
+            return {key: self._plain_numbers(value) for key, value in data.items()}
+        if isinstance(data, (list, tuple)):
+            return [self._plain_numbers(value) for value in data]
+        return data
 
     def on(self, event: str, callback: Callable) -> 'MMPaySDK':
         if event in self._listeners:
@@ -74,7 +88,7 @@ class MMPaySDK:
             'Content-Type': 'application/json',
         }
         try:
-            response = requests.post(endpoint, data=body_string, headers=headers)
+            response = requests.post(endpoint, data=body_string.encode('utf-8'), headers=headers, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
             data = response.json()
             if 'token' in data:
@@ -110,13 +124,14 @@ class MMPaySDK:
             return handshake_res
         headers = {
             'Authorization': f"Bearer {self._publishable_key}",
-            'X-Mmpay-Btoken': self._btoken or '',
+            # From this call's own handshake, so parallel payments never swap tokens
+            'X-Mmpay-Btoken': handshake_res.get('token', ''),
             'X-Mmpay-Nonce': nonce,
             'X-Mmpay-Signature': signature,
             'Content-Type': 'application/json',
         }
         try:
-            response = requests.post(endpoint, data=body_string, headers=headers)
+            response = requests.post(endpoint, data=body_string.encode('utf-8'), headers=headers, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
@@ -141,13 +156,14 @@ class MMPaySDK:
             return handshake_res
         headers = {
             'Authorization': f"Bearer {self._publishable_key}",
-            'X-Mmpay-Btoken': self._btoken or '',
+            # From this call's own handshake, so parallel payments never swap tokens
+            'X-Mmpay-Btoken': handshake_res.get('token', ''),
             'X-Mmpay-Nonce': nonce,
             'X-Mmpay-Signature': signature,
             'Content-Type': 'application/json',
         }
         try:
-            response = requests.post(endpoint, data=body_string, headers=headers)
+            response = requests.post(endpoint, data=body_string.encode('utf-8'), headers=headers, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
@@ -172,13 +188,14 @@ class MMPaySDK:
             return handshake_res
         headers = {
             'Authorization': f"Bearer {self._publishable_key}",
-            'X-Mmpay-Btoken': self._btoken or '',
+            # From this call's own handshake, so parallel payments never swap tokens
+            'X-Mmpay-Btoken': handshake_res.get('token', ''),
             'X-Mmpay-Nonce': nonce,
             'X-Mmpay-Signature': signature,
             'Content-Type': 'application/json',
         }
         try:
-            response = requests.post(endpoint, data=body_string, headers=headers)
+            response = requests.post(endpoint, data=body_string.encode('utf-8'), headers=headers, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as e:
@@ -193,9 +210,23 @@ class MMPaySDK:
             string_to_sign.encode('utf-8'),
             hashlib.sha256
         ).hexdigest()
-        if generated_signature != expected_signature:
-            return False
-        return True
+        return hmac.compare_digest(generated_signature.encode('utf-8'), expected_signature.encode('utf-8'))
+
+    def verify_webhook(self, query: Mapping[str, Any], verify_token: str) -> Optional[str]:
+        """
+        Answers the GET request MMPay sends to your callback URL when you press "Verify and save"
+        in the developer console. Returns the challenge to send back as plain text with status 200,
+        or None when the request is not a valid verification: answer 403 then.
+        """
+        if not verify_token:
+            raise ValueError("Webhook verification failed: Missing verify token.")
+        token = query.get('mmpay_verify_token')
+        challenge = query.get('mmpay_challenge')
+        if query.get('mmpay_mode') != 'subscribe' or not isinstance(token, str) or not isinstance(challenge, str) or not challenge:
+            return None
+        if not hmac.compare_digest(token.encode('utf-8'), verify_token.encode('utf-8')):
+            return None
+        return challenge
 
     def listen(self, payload: str, nonce: str, expected_signature: str) -> 'MMPaySDK':
         try:

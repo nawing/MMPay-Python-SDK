@@ -90,6 +90,7 @@ class _CallbackIncomingDataRequired(TypedDict):
     transactionRefId: str
 
 class CallbackIncomingData(_CallbackIncomingDataRequired, total=False):
+    vendorQrRefId: str
     callbackUrl: str
     customMessage: str
 
