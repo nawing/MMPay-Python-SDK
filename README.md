@@ -247,80 +247,106 @@ When you implement this method, our package automatically process the Hmac verif
 | **callbackUrl**       | `string` | No | Optional URL to receive webhooks or updates. |
 | **customMessage**     | `string` | No | User provided custom message |
 
-**Example Implementation With Flask**
+Set the listeners up once and share the client:
 
 ```python
+# mmpay_client.py
+import logging
+import os
 
-from flask import Flask, jsonify, request
 from mmpay import MMPaySDK
+
+log = logging.getLogger("mmpay")
+
+MMPay = MMPaySDK({
+    "appId": os.environ["MMPAY_APP_ID"],
+    "publishableKey": os.environ["MMPAY_PUBLISHABLE_KEY"],
+    "secretKey": os.environ["MMPAY_SECRET_KEY"],
+    "apiBaseUrl": os.environ["MMPAY_API_URL"],
+})
+
+def on_success(tx):
+    # Update your database order status here
+    log.info("Success: %s", tx.get("orderId"))
+
+MMPay.on_tx_create(lambda tx: log.info("Created: %s", tx.get("orderId")))
+MMPay.on_tx_success(on_success)
+MMPay.on_tx_fail(lambda tx: log.info("Failed: %s", tx.get("orderId")))
+MMPay.on_tx_refund(lambda tx: log.info("Refunded: %s", tx.get("orderId")))
+MMPay.on_tx_cancel(lambda tx: log.info("Cancelled: %s", tx.get("orderId")))
+MMPay.on_tx_expire(lambda tx: log.info("Expired: %s", tx.get("orderId")))
+MMPay.on_heartbeat(lambda tx: log.info("Already sent event coming in again: %s", tx.get("orderId")))
+MMPay.on("error", lambda error: log.error("MMPay webhook: %s", error))
+```
+
+**Implementation With FastAPI**
+
+```python
+# main.py
+import os
+
+from fastapi import FastAPI, Request
+from fastapi.responses import PlainTextResponse
+
+from mmpay_client import MMPay
+
+app = FastAPI()
+
+# A plain "def" runs in a worker thread, so the payment request does not block other requests
+@app.post("/orders/{order_id}/pay")
+def pay(order_id: str):
+    # Read the amount from your database, never from the browser
+    payment = MMPay.pay({"orderId": order_id, "amount": 5000})
+    return {"qr": payment["qr"]}
+
+# Receives payment events
+@app.post("/webhooks/mmpay")
+async def mmpay_webhook(request: Request):
+    payload = (await request.body()).decode("utf-8")
+    MMPay.listen(payload, request.headers.get("X-Mmpay-Nonce", ""), request.headers.get("X-Mmpay-Signature", ""))
+    return {"received": True}
+
+# Answers the console's "Verify and save" check, see section 8
+@app.get("/webhooks/mmpay", response_class=PlainTextResponse)
+def mmpay_webhook_verify(request: Request):
+    challenge = MMPay.verify_webhook(request.query_params, os.environ["MMPAY_VERIFY_TOKEN"])
+    if challenge is None:
+        return PlainTextResponse("Forbidden", status_code=403)
+    return challenge
+```
+
+**Implementation With Flask**
+
+```python
+# app.py
+import os
+
+from flask import Flask, Response, jsonify, request
+
+from mmpay_client import MMPay
 
 app = Flask(__name__)
 
-MMPay = MMPaySDK({
-    'appId': 'your_app_id',
-    'publishableKey': 'pk_test_12345',
-    'secretKey': 'your_secret_key',
-    'apiBaseUrl': 'https://api.myanmyanpay.com'
-})
+@app.post("/orders/<order_id>/pay")
+def pay(order_id):
+    # Read the amount from your database, never from the browser
+    payment = MMPay.pay({"orderId": order_id, "amount": 5000})
+    return jsonify({"qr": payment["qr"]})
 
-def handle_create(tx):
-    # if you are using browser plugin MMPay.showPaymentModal() 
-    # verify your source of truth here, you can do with an encrypted message in customMessage or just match the amount of order reqest
-    # if the amount does not match 'CANCEL' the order immediately, to avoid payload manipulation attacks
-    # MMPay.cancel({'orderId': tx.get('orderId')}) 
-    print("Created:", tx.get('orderId'))
-
-def handle_success(tx):
-    print("Success:", tx.get('orderId'))
-
-def handle_fail(tx):
-    print("Failed:", tx.get('orderId'))
-
-def handle_refund(tx):
-    print("Refunded:", tx.get('orderId'))
-
-def handle_cancel(tx):
-    print("Cancelled:", tx.get('orderId'))
-
-def handle_expire(tx):
-    print("Expired:", tx.get('orderId'))
-
-def handle_heartbeat(tx):
-    print("Heartbeat:", tx.get('orderId'))
-
-def handle_unknown(tx):
-    print("Unknown:", tx.get('status'))
-
-def handle_error(error):
-    print("Error:", error)
-
-MMPay.on_tx_create(handle_create)
-MMPay.on_tx_success(handle_success)
-MMPay.on_tx_fail(handle_fail)
-MMPay.on_tx_refund(handle_refund)
-MMPay.on_tx_cancel(handle_cancel)
-MMPay.on_tx_expire(handle_expire)
-MMPay.on_heartbeat(handle_heartbeat)
-MMPay.on('tx:unknown', handle_unknown)
-MMPay.on('error', handle_error)
-
-
-@app.route('/webhooks/mmpay', methods=['POST'])
+# Receives payment events
+@app.post("/webhooks/mmpay")
 def mmpay_webhook():
-    payload_str = request.data.decode('utf-8')
-    nonce = request.headers.get('X-Mmpay-Nonce')
-    signature = request.headers.get('X-Mmpay-Signature')
+    payload = request.get_data(as_text=True)
+    MMPay.listen(payload, request.headers.get("X-Mmpay-Nonce", ""), request.headers.get("X-Mmpay-Signature", ""))
+    return jsonify({"received": True})
 
-    if not nonce or not signature:
-        return jsonify({"error": "Missing headers"}), 400
-
-    MMPay.listen(payload_str, nonce, signature)
-    
-    return jsonify({"received": True}), 200
-
-if __name__ == '__main__':
-    app.run(port=5000)
-
+# Answers the console's "Verify and save" check, see section 8
+@app.get("/webhooks/mmpay")
+def mmpay_webhook_verify():
+    challenge = MMPay.verify_webhook(request.args, os.environ["MMPAY_VERIFY_TOKEN"])
+    if challenge is None:
+        return "Forbidden", 403
+    return Response(challenge, mimetype="text/plain")
 ```
 
 ----
@@ -384,18 +410,26 @@ verify_webhook(query: Mapping[str, str], verify_token: str) -> Optional[str]
 
 It returns the challenge when the request is valid, and `None` when it is not. It raises `ValueError` if `verify_token` is empty.
 
-**Implementation**
+**Implementation With FastAPI**
 
 ```python
-import os
-from flask import Response, request
+@app.get("/webhooks/mmpay", response_class=PlainTextResponse)
+def mmpay_webhook_verify(request: Request):
+    challenge = MMPay.verify_webhook(request.query_params, os.environ["MMPAY_VERIFY_TOKEN"])
+    if challenge is None:
+        return PlainTextResponse("Forbidden", status_code=403)
+    return challenge
+```
 
-@app.route('/webhooks/mmpay', methods=['GET'])
+**Implementation With Flask**
+
+```python
+@app.get("/webhooks/mmpay")
 def mmpay_webhook_verify():
-    challenge = MMPay.verify_webhook(request.args, os.environ['MMPAY_VERIFY_TOKEN'])
+    challenge = MMPay.verify_webhook(request.args, os.environ["MMPAY_VERIFY_TOKEN"])
     if challenge is None:
         return "Forbidden", 403
-    return Response(challenge, mimetype='text/plain')
+    return Response(challenge, mimetype="text/plain")
 ```
 
 ---
