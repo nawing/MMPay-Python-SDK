@@ -4,3 +4,4 @@ mmpay_python_sdk.egg-info
 .env
 .vscode
 __pycache__
+token
